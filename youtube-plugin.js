@@ -15,7 +15,7 @@ class YouTubePlugin {
     return {
       id: 'youtube-plugin',
       name: 'YouTube Downloader',
-      version: '0.0.1',
+      version: '0.1.0',
       author: 'Paaxel',
       description: 'Downloads music from YouTube using yt-dlp and ffmpeg',
       supportedPlatforms: ['youtube.com', 'youtu.be']
@@ -63,29 +63,41 @@ class YouTubePlugin {
     return results;
   }
 
-  async searchSong(artist, track, album = '') {
-    const query = `${artist} ${track} ${album} audio`.trim();
-    console.debug('Searching YouTube for:', query);
-
+  async searchSong(artistName, songName, albumName){
     try {
-      const { stdout } = await execPromise(
-        `yt-dlp "ytsearch1:${query}" --get-id --no-warnings`,
-        { maxBuffer: 1024 * 1024 * 10 }
-      );
+      const searchQuery = `${artistName} ${songName} Lyrics`.replace(/['"]/g, '');
+      const command = `yt-dlp --get-id "ytsearch1:${searchQuery}"`;
+      
+      console.debug('Searching YouTube for:', searchQuery);
+      
+      const { stdout, stderr } = await execPromise(command, {
+        maxBuffer: 1024 * 1024 * 10,
+        timeout: 30000 // 30 second timeout
+      });
 
-      const videoId = stdout.trim();
-      if (videoId) {
-        const url = `https://www.youtube.com/watch?v=${videoId}`;
-        console.debug('Found video:', url);
-        return url;
+      console.debug('=== SEARCH RESULTS ===');
+      console.debug('stdout:', stdout);
+      console.debug('stderr:', stderr);
+      console.debug('stdout length:', stdout.length);
+      console.debug('======================');
+      
+      if (stderr && !stderr.includes('WARNING')) {
+        console.debug('Search output:', stderr);
       }
-
-      console.debug('No video found');
-      return null;
+      
+      const videoId = stdout.trim();
+      
+      if (!videoId) {
+        console.debug('No video found for query:', searchQuery);
+        return null;
+      }
+      
+      const videoUrl = "https://www.youtube.com/watch?v=" + videoId;
+      console.debug('Found video:', videoUrl);
+      return videoUrl;
+      
     } catch (error) {
-      // Log error but always return null (never throw)
-      // This ensures songs are marked as VIDEO_NOT_FOUND instead of ARCHIVING_FAILURE
-      console.error('YouTube search error:', error.message || error);
+      console.error('Error searching YouTube:', error);
       return null;
     }
   }
@@ -97,36 +109,42 @@ class YouTubePlugin {
       console.debug('Downloading from YouTube:', url);
       console.debug('Temp output:', tempOutput);
 
+      let stdout = '';
+      let stderr = '';
+
       const ytDlpArgs = [
         url,
         '-x',
         '--audio-format', 'mp3',
         '--audio-quality', '0',
-        '-o', tempOutput,
         '--no-playlist',
         '--no-warnings',
-        '--progress'
+        '--no-part',
+        '--extractor-args', 'youtube:player_client=android,web',
+        '-o', `"${tempOutput}"`,
       ];
 
-      const ytDlp = spawn('yt-dlp', ytDlpArgs);
-      let lastProgress = 0;
-
-      ytDlp.stdout.on('data', (data) => {
-        const output = data.toString();
-        console.debug('yt-dlp output:', output);
-
-        const match = output.match(/(\d+\.?\d*)%/);
-        if (match) {
-          const progress = parseFloat(match[1]);
-          if (progress > lastProgress) {
-            lastProgress = progress;
-          }
-        }
+      const ytDlp = spawn('yt-dlp', ytDlpArgs, {
+          shell: true,
+          windowsHide: true
       });
+
+      
+       ytDlp.stdout.on('data', (data) => {
+          const output = data.toString();
+          stdout += output;
+          if (output.includes('[download]')) {
+            console.debug(output.trim());
+          }
+        });
 
       ytDlp.stderr.on('data', (data) => {
-        console.debug('yt-dlp stderr:', data.toString());
-      });
+          const error = data.toString();
+          stderr += error;
+          if (error.includes('ERROR')) {
+            console.error('yt-dlp error:', error);
+          }
+        });
 
       ytDlp.on('close', async (code) => {
         if (code !== 0) {
